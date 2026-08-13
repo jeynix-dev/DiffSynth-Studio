@@ -24,6 +24,7 @@ class WanTrainingModule(DiffusionTrainingModule):
         task="sft",
         max_timestep_boundary=1.0,
         min_timestep_boundary=0.0,
+        refiner_concat_cond=0,
     ):
         super().__init__()
         # Warning
@@ -37,6 +38,14 @@ class WanTrainingModule(DiffusionTrainingModule):
         audio_processor_config = self.parse_path_or_model_id(audio_processor_path)
         self.pipe = WanVideoPipeline.from_pretrained(torch_dtype=torch.bfloat16, device=device, model_configs=model_configs, tokenizer_config=tokenizer_config, audio_processor_config=audio_processor_config)
         self.pipe = self.split_pipeline_units(task, self.pipe, trainable_models, lora_base_model)
+        # Video-to-video refiner (Family 1): widen the DiT patch embedding so the
+        # degraded video latent (passed as control_video) is concatenated to the
+        # noisy latent as conditioning. Must run before resume/training-mode so the
+        # extra channels are trainable and match a resumed refiner checkpoint.
+        if refiner_concat_cond and refiner_concat_cond > 0:
+            self.pipe.dit.enable_refiner_concat_cond(int(refiner_concat_cond))
+            print(f"[refiner] patch_embedding widened by {refiner_concat_cond} channels "
+                  f"-> in_dim={self.pipe.dit.in_dim}; control_video used as concat conditioning.")
         self.resume_from_checkpoint(resume_from_checkpoint, remove_prefix_in_ckpt)
         
         # Training mode
@@ -123,6 +132,7 @@ def wan_parser():
     parser.add_argument("--min_timestep_boundary", type=float, default=0.0, help="Min timestep boundary (for mixed models, e.g., Wan-AI/Wan2.2-I2V-A14B).")
     parser.add_argument("--initialize_model_on_cpu", default=False, action="store_true", help="Whether to initialize models on CPU.")
     parser.add_argument("--framewise_decoding", default=False, action="store_true", help="Enable it if this model is a WanToDance global model.")
+    parser.add_argument("--refiner_concat_cond", type=int, default=0, help="Video-to-video refiner (Family 1): number of channels to widen the DiT patch embedding by, so the degraded video latent (fed via --extra_inputs control_video) is concatenated as conditioning. Set to the VAE latent channel count (48 for Wan2.2-5B). 0 = disabled.")
     return parser
 
 
@@ -178,6 +188,7 @@ if __name__ == "__main__":
         device="cpu" if (args.initialize_model_on_cpu or args.enable_model_cpu_offload) else accelerator.device,
         max_timestep_boundary=args.max_timestep_boundary,
         min_timestep_boundary=args.min_timestep_boundary,
+        refiner_concat_cond=args.refiner_concat_cond,
     )
     model_logger = ModelLogger(
         args.output_path,

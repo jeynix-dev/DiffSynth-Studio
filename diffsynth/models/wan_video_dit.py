@@ -489,6 +489,33 @@ class WanModel(torch.nn.Module):
                 hidden_states = hidden_states + residual_out
         return hidden_states
 
+    def enable_refiner_concat_cond(self, cond_channels: int):
+        """Video-to-video refiner (Family 1): widen ``patch_embedding`` so a
+        degraded-video latent can be concatenated to the noisy latent along the
+        channel dim. New input channels are zero-initialised, so at step 0 the
+        model behaves identically to the base checkpoint and only learns the
+        conditioning as training progresses. Idempotent."""
+        if getattr(self, "refiner_concat_cond", False):
+            return
+        old = self.patch_embedding
+        new_in = old.in_channels + cond_channels
+        new = nn.Conv3d(
+            new_in, old.out_channels,
+            kernel_size=old.kernel_size, stride=old.stride, padding=old.padding,
+            bias=old.bias is not None,
+        )
+        with torch.no_grad():
+            new.weight.zero_()
+            new.weight[:, :old.in_channels].copy_(old.weight)
+            if old.bias is not None:
+                new.bias.copy_(old.bias)
+        self.patch_embedding = new.to(device=old.weight.device, dtype=old.weight.dtype)
+        self.in_dim = new_in
+        # route the conditioning latent through the existing y-concat path
+        self.require_vae_embedding = True
+        self.refiner_concat_cond = True
+        self.refiner_cond_channels = cond_channels
+
     def patchify(self, x: torch.Tensor, control_camera_latents_input: Optional[torch.Tensor] = None, enable_wantodance_global=False):
         if enable_wantodance_global:
             x = self.patch_embedding_global(x)
