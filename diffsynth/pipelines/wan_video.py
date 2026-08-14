@@ -578,6 +578,14 @@ class WanVideoUnit_FunControl(PipelineUnit):
         else:
             y = y[:, -y_dim:]
         y = torch.concat([control_latents, y], dim=1)
+        if getattr(pipe.dit, "refiner_concat_cond", False) and not getattr(pipe.dit, "_refiner_funcontrol_logged", False):
+            print(
+                f"[refiner][FunControl] control_video={len(control_video)} frame(s) -> "
+                f"control_latents{tuple(control_latents.shape)}; latents{tuple(latents.shape)}; "
+                f"in_dim={pipe.dit.in_dim} y_dim(pad)={y_dim}; y{tuple(y.shape)} "
+                f"(this y is concatenated to the noisy latent as conditioning)."
+            )
+            pipe.dit._refiner_funcontrol_logged = True
         return {"clip_feature": clip_feature, "y": y}
     
 
@@ -1590,6 +1598,13 @@ def model_fn_wan_video(
 
     # Image Embedding
     if y is not None and dit.require_vae_embedding:
+        if getattr(dit, "refiner_concat_cond", False) and not getattr(dit, "_refiner_concat_logged", False):
+            print(
+                f"[refiner][model_fn] concat conditioning: x{tuple(x.shape)} + y{tuple(y.shape)} "
+                f"-> x{(x.shape[0], x.shape[1] + y.shape[1], *x.shape[2:])} "
+                f"(patch_embedding in_dim={dit.in_dim}); timestep={float(timestep.flatten()[0]):.1f}."
+            )
+            dit._refiner_concat_logged = True
         x = torch.cat([x, y], dim=1)
     if clip_feature is not None and dit.require_clip_embedding:
         clip_embdding = dit.img_emb(clip_feature)

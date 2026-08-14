@@ -509,12 +509,19 @@ class WanModel(torch.nn.Module):
             new.weight[:, :old.in_channels].copy_(old.weight)
             if old.bias is not None:
                 new.bias.copy_(old.bias)
+        new_ch_absmax = new.weight[:, old.in_channels:].abs().max().item()
         self.patch_embedding = new.to(device=old.weight.device, dtype=old.weight.dtype)
         self.in_dim = new_in
         # route the conditioning latent through the existing y-concat path
         self.require_vae_embedding = True
         self.refiner_concat_cond = True
         self.refiner_cond_channels = cond_channels
+        print(
+            f"[refiner][DiT] patch_embedding {old.in_channels}->{new_in} ch "
+            f"(base {old.in_channels} copied, +{cond_channels} new zero-init; "
+            f"new-channel |w|max={new_ch_absmax:.3e}); weight shape "
+            f"{tuple(self.patch_embedding.weight.shape)}; require_vae_embedding=True."
+        )
 
     def patchify(self, x: torch.Tensor, control_camera_latents_input: Optional[torch.Tensor] = None, enable_wantodance_global=False):
         if enable_wantodance_global:

@@ -76,7 +76,8 @@ def launch_training_task(
 
     initialize_deepspeed_gradient_checkpointing(accelerator)
     for epoch_id in range(num_epochs):
-        for data in tqdm(dataloader):
+        progress = tqdm(dataloader, desc=f"epoch {epoch_id+1}/{num_epochs}")
+        for data in progress:
             with accelerator.accumulate(model):
                 if dataset.load_from_cache:
                     loss = model({}, inputs=data)
@@ -89,6 +90,12 @@ def launch_training_task(
                 scheduler.step()
                 optimizer.zero_grad()
                 model_logger.on_step_end(accelerator, model, save_steps, loss=loss)
+                if accelerator.is_main_process:
+                    try:
+                        progress.set_postfix(loss=float(loss.detach().item()),
+                                             lr=scheduler.get_last_lr()[0])
+                    except Exception:
+                        pass
         if save_steps is None:
             model_logger.on_epoch_end(accelerator, model, epoch_id)
 
