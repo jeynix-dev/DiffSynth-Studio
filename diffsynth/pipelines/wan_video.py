@@ -571,6 +571,23 @@ class WanVideoUnit_FunControl(PipelineUnit):
         control_video = pipe.preprocess_video(control_video)
         control_latents = pipe.vae.encode(control_video, device=pipe.device, tiled=tiled, tile_size=tile_size, tile_stride=tile_stride).to(dtype=pipe.torch_dtype, device=pipe.device)
         control_latents = control_latents.to(dtype=pipe.torch_dtype, device=pipe.device)
+        if getattr(pipe.dit, "refiner_concat_cond", False):
+            # Video-to-video refiner (Family 1): the degraded latent IS the whole
+            # conditioning, concatenated to the noisy latent in model_fn. Skip the
+            # Fun I2V mask/CLIP zero-pad (its height//8, width//8 assumes the 8x
+            # Wan2.1 VAE and breaks with the 16x Wan2.2-5B VAE).
+            y = control_latents
+            if not getattr(pipe.dit, "_refiner_funcontrol_logged", False):
+                _lt = control_latents.shape[2]
+                print(
+                    f"[refiner][FunControl] control_latents{tuple(control_latents.shape)} "
+                    f"(T={_lt} latent frames ~= {(_lt - 1) * 4 + 1} input frames, "
+                    f"spatial {control_latents.shape[3]}x{control_latents.shape[4]}); "
+                    f"matches latents{tuple(latents.shape)}; y=control_latents concatenated "
+                    f"to the noisy latent as conditioning."
+                )
+                pipe.dit._refiner_funcontrol_logged = True
+            return {"y": y}
         y_dim = pipe.dit.in_dim-control_latents.shape[1]-latents.shape[1]
         if clip_feature is None or y is None:
             clip_feature = torch.zeros((1, 257, 1280), dtype=pipe.torch_dtype, device=pipe.device)
@@ -578,14 +595,6 @@ class WanVideoUnit_FunControl(PipelineUnit):
         else:
             y = y[:, -y_dim:]
         y = torch.concat([control_latents, y], dim=1)
-        if getattr(pipe.dit, "refiner_concat_cond", False) and not getattr(pipe.dit, "_refiner_funcontrol_logged", False):
-            print(
-                f"[refiner][FunControl] control_video={len(control_video)} frame(s) -> "
-                f"control_latents{tuple(control_latents.shape)}; latents{tuple(latents.shape)}; "
-                f"in_dim={pipe.dit.in_dim} y_dim(pad)={y_dim}; y{tuple(y.shape)} "
-                f"(this y is concatenated to the noisy latent as conditioning)."
-            )
-            pipe.dit._refiner_funcontrol_logged = True
         return {"clip_feature": clip_feature, "y": y}
     
 
