@@ -354,6 +354,7 @@ class WanModel(torch.nn.Module):
         has_image_input: bool,
         has_image_pos_emb: bool = False,
         has_ref_conv: bool = False,
+        in_dim_ref_conv: int = 16,
         add_control_adapter: bool = False,
         in_dim_control_adapter: int = 24,
         seperated_timestep: bool = False,
@@ -409,7 +410,9 @@ class WanModel(torch.nn.Module):
         if has_image_input:
             self.img_emb = MLP(1280, dim, has_pos_emb=has_image_pos_emb)  # clip_feature_dim = 1280
         if has_ref_conv:
-            self.ref_conv = nn.Conv2d(16, dim, kernel_size=(2, 2), stride=(2, 2))
+            # in_dim_ref_conv: 16 for the 8x Wan2.1 VAE (default, unchanged for all
+            # existing Fun models); 48 for the 16x Wan2.2-5B VAE (Fun-5B-Control).
+            self.ref_conv = nn.Conv2d(in_dim_ref_conv, dim, kernel_size=(2, 2), stride=(2, 2))
         self.has_image_pos_emb = has_image_pos_emb
         self.has_ref_conv = has_ref_conv
         if add_control_adapter:
@@ -489,14 +492,24 @@ class WanModel(torch.nn.Module):
                 hidden_states = hidden_states + residual_out
         return hidden_states
 
-    def enable_refiner_concat_cond(self, cond_channels: int):
+    def enable_refiner_concat_cond(self, cond_channels: int, cond_init_scale: float = None):
         """Video-to-video refiner (Family 1): widen ``patch_embedding`` so a
         degraded-video latent can be concatenated to the noisy latent along the
-        channel dim. New input channels are zero-initialised, so at step 0 the
-        model behaves identically to the base checkpoint and only learns the
-        conditioning as training progresses. Idempotent."""
+        channel dim.
+
+        The new conditioning channels are initialised as ``cond_init_scale`` x the
+        base input weights (NOT zero). With zero-init + a small LR the conditioning
+        channels grow far too slowly (measured cond/base |w| ratio ~0.05 after
+        hundreds of steps), so the model just predicts the dataset mean and outputs
+        low-variance mush. Seeding the conditioning at a fraction of the base
+        embedding makes the degraded latent influence the output from step 0, so it
+        is actually used. ``cond_init_scale=0`` restores the old zero-init behaviour.
+        Override via arg or the ``REFINER_COND_INIT_SCALE`` env var. Idempotent."""
         if getattr(self, "refiner_concat_cond", False):
             return
+        if cond_init_scale is None:
+            import os
+            cond_init_scale = float(os.environ.get("REFINER_COND_INIT_SCALE", 0.5))
         old = self.patch_embedding
         new_in = old.in_channels + cond_channels
         new = nn.Conv3d(
@@ -507,6 +520,12 @@ class WanModel(torch.nn.Module):
         with torch.no_grad():
             new.weight.zero_()
             new.weight[:, :old.in_channels].copy_(old.weight)
+            if cond_init_scale != 0.0:
+                # seed conditioning channels from the base embedding (channel-wise
+                # copy, tiled/truncated if cond_channels != base in_channels)
+                base_in = old.in_channels
+                for i in range(cond_channels):
+                    new.weight[:, base_in + i].copy_(old.weight[:, i % base_in] * cond_init_scale)
             if old.bias is not None:
                 new.bias.copy_(old.bias)
         new_ch_absmax = new.weight[:, old.in_channels:].abs().max().item()
@@ -518,9 +537,10 @@ class WanModel(torch.nn.Module):
         self.refiner_cond_channels = cond_channels
         print(
             f"[refiner][DiT] patch_embedding {old.in_channels}->{new_in} ch "
-            f"(base {old.in_channels} copied, +{cond_channels} new zero-init; "
-            f"new-channel |w|max={new_ch_absmax:.3e}); weight shape "
-            f"{tuple(self.patch_embedding.weight.shape)}; require_vae_embedding=True."
+            f"(base {old.in_channels} copied, +{cond_channels} cond init="
+            f"{cond_init_scale}x base; new-channel |w|max={new_ch_absmax:.3e}); "
+            f"weight shape {tuple(self.patch_embedding.weight.shape)}; "
+            f"require_vae_embedding=True."
         )
 
     def patchify(self, x: torch.Tensor, control_camera_latents_input: Optional[torch.Tensor] = None, enable_wantodance_global=False):

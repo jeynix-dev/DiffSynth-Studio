@@ -589,9 +589,33 @@ class WanVideoUnit_FunControl(PipelineUnit):
                 pipe.dit._refiner_funcontrol_logged = True
             return {"y": y}
         y_dim = pipe.dit.in_dim-control_latents.shape[1]-latents.shape[1]
+        # --- verbose conditioning trace (once per run) -------------------------
+        # Confirms the control signal is wired correctly end-to-end.
+        if not getattr(pipe.dit, "_funcontrol_logged", False):
+            print(
+                f"[funcontrol] control_video -> control_latents{tuple(control_latents.shape)} "
+                f"(latent T={control_latents.shape[2]} ~= {(control_latents.shape[2]-1)*4+1} frames, "
+                f"spatial {control_latents.shape[3]}x{control_latents.shape[4]}); "
+                f"noisy latents{tuple(latents.shape)}; dit.in_dim={pipe.dit.in_dim}, "
+                f"require_vae_embedding={getattr(pipe.dit,'require_vae_embedding',None)}, "
+                f"require_clip_embedding={getattr(pipe.dit,'require_clip_embedding',None)}; "
+                f"pad y_dim={y_dim}"
+            )
+            pipe.dit._funcontrol_logged = True
+        if y_dim <= 0:
+            # Wan2.2-5B Fun-Control (16x VAE): in_dim = latent_ch + control_ch, so the
+            # degraded latent IS the whole conditioning. Feed it straight as y and skip
+            # the Fun-I2V mask/CLIP zero-pad below (that pad hardcodes height//8 for the
+            # 8x Wan2.1 VAE and produces a wrong spatial shape on the 16x 5B VAE).
+            return {"y": control_latents}
         if clip_feature is None or y is None:
             clip_feature = torch.zeros((1, 257, 1280), dtype=pipe.torch_dtype, device=pipe.device)
-            y = torch.zeros((1, y_dim, (num_frames - 1) // 4 + 1, height//8, width//8), dtype=pipe.torch_dtype, device=pipe.device)
+            # Spatial/temporal taken from the control latent itself (VAE-agnostic),
+            # NOT height//8. The old height//8 hardcodes the 8x Wan2.1 VAE and gives a
+            # wrong grid on the 16x Wan2.2-5B VAE (in_dim=148 -> y_dim=52), which then
+            # fails the concat below. control_latents is already at the correct latent
+            # resolution for whatever VAE is loaded.
+            y = torch.zeros((1, y_dim, control_latents.shape[2], control_latents.shape[3], control_latents.shape[4]), dtype=pipe.torch_dtype, device=pipe.device)
         else:
             y = y[:, -y_dim:]
         y = torch.concat([control_latents, y], dim=1)
@@ -1607,13 +1631,21 @@ def model_fn_wan_video(
 
     # Image Embedding
     if y is not None and dit.require_vae_embedding:
-        if getattr(dit, "refiner_concat_cond", False) and not getattr(dit, "_refiner_concat_logged", False):
+        if not getattr(dit, "_funcontrol_concat_logged", False):
+            cat_c = x.shape[1] + y.shape[1]
             print(
-                f"[refiner][model_fn] concat conditioning: x{tuple(x.shape)} + y{tuple(y.shape)} "
-                f"-> x{(x.shape[0], x.shape[1] + y.shape[1], *x.shape[2:])} "
-                f"(patch_embedding in_dim={dit.in_dim}); timestep={float(timestep.flatten()[0]):.1f}."
+                f"[funcontrol][model_fn] concat x{tuple(x.shape)} + y{tuple(y.shape)} "
+                f"-> x{(x.shape[0], cat_c, *x.shape[2:])}  "
+                f"patch_embedding in_dim={dit.in_dim}  "
+                f"match={'YES' if cat_c == dit.in_dim else 'MISMATCH'}  "
+                f"timestep={float(timestep.flatten()[0]):.1f}"
             )
-            dit._refiner_concat_logged = True
+            if cat_c != dit.in_dim:
+                raise RuntimeError(
+                    f"Fun-Control concat channels {cat_c} != dit.in_dim {dit.in_dim}. "
+                    f"x={tuple(x.shape)} y={tuple(y.shape)}"
+                )
+            dit._funcontrol_concat_logged = True
         x = torch.cat([x, y], dim=1)
     if clip_feature is not None and dit.require_clip_embedding:
         clip_embdding = dit.img_emb(clip_feature)

@@ -93,11 +93,17 @@ class UnifiedDataset(torch.utils.data.Dataset):
         else:
             data = self.data[data_id % len(self.data)].copy()
             for key in self.data_file_keys:
-                if key in data:
-                    if key in self.special_operator_map:
-                        data[key] = self.special_operator_map[key](data[key])
-                    elif key in self.data_file_keys:
-                        data[key] = self.main_data_operator(data[key])
+                if key not in data:
+                    raise KeyError(
+                        f"metadata is missing required column '{key}'. "
+                        f"Have columns {list(data.keys())}. "
+                        f"Fun-Control refiner needs: video,control_video,prompt "
+                        f"(regenerate with create_metadata_csv.py option 4)."
+                    )
+                if key in self.special_operator_map:
+                    data[key] = self.special_operator_map[key](data[key])
+                else:
+                    data[key] = self.main_data_operator(data[key])
         return data
 
     def __len__(self):

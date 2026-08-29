@@ -147,7 +147,10 @@ class ModelConfig:
             if torch.distributed.is_initialized():
                 is_main_process = torch.distributed.get_rank() == 0
             if is_main_process:
-                print(tips)
+                try:
+                    print(tips)
+                except UnicodeEncodeError:
+                    print(tips.encode("ascii", "replace").decode("ascii"))
                 _download_tips_printed = True
 
     def download_if_necessary(self):

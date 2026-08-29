@@ -181,7 +181,13 @@ class DiffusionTrainingModule(torch.nn.Module):
         offload_models = [] if offload_models is None else offload_models.split(",")
         model_configs = []
         if model_paths is not None:
-            model_paths = json.loads(model_paths)
+            # Windows cmd eats quotes in inline JSON. Accept either a JSON list
+            # string or a path to a .json file written by the launcher.
+            if os.path.isfile(model_paths):
+                with open(model_paths, "r", encoding="utf-8") as f:
+                    model_paths = json.load(f)
+            else:
+                model_paths = json.loads(model_paths)
             for path in model_paths:
                 vram_config = self.parse_vram_config(
                     fp8=path in fp8_models,

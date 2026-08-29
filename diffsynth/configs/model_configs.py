@@ -301,6 +301,30 @@ wan_series = [
         "model_class": "diffsynth.models.wan_video_dit.WanModel",
         "extra_kwargs": {'has_image_input': False, 'patch_size': [1, 2, 2], 'in_dim': 48, 'dim': 3072, 'ffn_dim': 14336, 'freq_dim': 256, 'text_dim': 4096, 'out_dim': 48, 'num_heads': 24, 'num_layers': 30, 'eps': 1e-06, 'seperated_timestep': True, 'require_clip_embedding': False, 'require_vae_embedding': False, 'fuse_vae_embedding_in_latents': True}
     },
+    # -------------------------------------------------------------------------
+    # Wan2.2-Fun-5B-Control  (alibaba-pai/Wan2.2-Fun-5B-Control, InP+Control on TI2V-5B).
+    # Same trunk as TI2V-5B (dim 3072 / 24 heads / 30 layers / 48ch Wan2.2 VAE).
+    # From the repo config.json:  in_dim=148, add_ref_conv=True, in_dim_ref_conv=48.
+    #   in_dim 148 = 48 noisy + 48 control + 48 masked_latent + 4 mask.
+    # require_vae_embedding MUST be True (that gate does `x = cat([x, y])` in
+    # model_fn_wan_video, where y = [control, zeros(masked+mask)] = 100 ch).
+    # has_ref_conv=True (48ch) loads the pretrained ref_conv; the reference pathway
+    # stays OPTIONAL at runtime (reference_latents=None -> ref_conv never called),
+    # so a pure refiner just doesn't pass a reference image.
+    # fuse_vae_embedding_in_latents=False (this is Fun-Control, not I2V first-frame).
+    #
+    # ONE value still MUST come from the ACTUAL file: model_hash. The loader matches
+    # models BY FILE HASH (model_loader.auto_load_model). Run:
+    #     python inspect_funcontrol_ckpt.py <path/diffusion_pytorch_model.safetensors>
+    # then UNCOMMENT this block and paste the printed hash into <MODEL_HASH>.
+    # (diffusion_pytorch_model.safetensors from HF alibaba-pai/Wan2.2-Fun-5B-Control.)
+    # -------------------------------------------------------------------------
+    {
+        "model_hash": "8cf5720f1d99f2d3d9f4d059c99f7e25",
+        "model_name": "wan_video_dit",
+        "model_class": "diffsynth.models.wan_video_dit.WanModel",
+        "extra_kwargs": {'has_image_input': False, 'patch_size': [1, 2, 2], 'in_dim': 148, 'dim': 3072, 'ffn_dim': 14336, 'freq_dim': 256, 'text_dim': 4096, 'out_dim': 48, 'num_heads': 24, 'num_layers': 30, 'eps': 1e-06, 'seperated_timestep': True, 'require_clip_embedding': False, 'require_vae_embedding': True, 'fuse_vae_embedding_in_latents': False, 'has_ref_conv': True, 'in_dim_ref_conv': 48},
+    },
     {
         # Example: ModelConfig(model_id="Wan-AI/Wan2.2-TI2V-5B", origin_file_pattern="Wan2.2_VAE.pth")
         "model_hash": "e1de6c02cdac79f8b739f4d3698cd216",

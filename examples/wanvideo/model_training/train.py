@@ -25,6 +25,7 @@ class WanTrainingModule(DiffusionTrainingModule):
         max_timestep_boundary=1.0,
         min_timestep_boundary=0.0,
         refiner_concat_cond=0,
+        refiner_cond_init_scale=0.5,
     ):
         super().__init__()
         # Warning
@@ -43,9 +44,10 @@ class WanTrainingModule(DiffusionTrainingModule):
         # noisy latent as conditioning. Must run before resume/training-mode so the
         # extra channels are trainable and match a resumed refiner checkpoint.
         if refiner_concat_cond and refiner_concat_cond > 0:
-            self.pipe.dit.enable_refiner_concat_cond(int(refiner_concat_cond))
+            self.pipe.dit.enable_refiner_concat_cond(int(refiner_concat_cond), float(refiner_cond_init_scale))
             print(f"[refiner] patch_embedding widened by {refiner_concat_cond} channels "
-                  f"-> in_dim={self.pipe.dit.in_dim}; control_video used as concat conditioning.")
+                  f"(cond init={refiner_cond_init_scale}x base) -> in_dim={self.pipe.dit.in_dim}; "
+                  f"control_video used as concat conditioning.")
         self.resume_from_checkpoint(resume_from_checkpoint, remove_prefix_in_ckpt)
         
         # Training mode
@@ -82,6 +84,12 @@ class WanTrainingModule(DiffusionTrainingModule):
             elif extra_input in ("reference_image", "vace_reference_image", "animate2_reference_image"):
                 inputs_shared[extra_input] = data[extra_input][0]
             else:
+                if extra_input not in data:
+                    raise KeyError(
+                        f"--extra_inputs '{extra_input}' is not in this sample. "
+                        f"Have keys {list(data.keys())}. Check metadata.csv has a '{extra_input}' column "
+                        f"and --data_file_keys includes it."
+                    )
                 inputs_shared[extra_input] = data[extra_input]
         if inputs_shared.get("framewise_decoding", False):
             # WanToDance global model
@@ -133,6 +141,7 @@ def wan_parser():
     parser.add_argument("--initialize_model_on_cpu", default=False, action="store_true", help="Whether to initialize models on CPU.")
     parser.add_argument("--framewise_decoding", default=False, action="store_true", help="Enable it if this model is a WanToDance global model.")
     parser.add_argument("--refiner_concat_cond", type=int, default=0, help="Video-to-video refiner (Family 1): number of channels to widen the DiT patch embedding by, so the degraded video latent (fed via --extra_inputs control_video) is concatenated as conditioning. Set to the VAE latent channel count (48 for Wan2.2-5B). 0 = disabled.")
+    parser.add_argument("--refiner_cond_init_scale", type=float, default=0.5, help="Refiner: init the new conditioning channels of patch_embedding as this multiple of the base input weights (default 0.5). 0 = old zero-init (learns the conditioning far too slowly at small LR). Non-zero makes the degraded latent influence the output from step 0.")
     return parser
 
 
@@ -189,6 +198,7 @@ if __name__ == "__main__":
         max_timestep_boundary=args.max_timestep_boundary,
         min_timestep_boundary=args.min_timestep_boundary,
         refiner_concat_cond=args.refiner_concat_cond,
+        refiner_cond_init_scale=args.refiner_cond_init_scale,
     )
     model_logger = ModelLogger(
         args.output_path,
